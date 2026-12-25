@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "package": "com.replaypov.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "PlayerChatMixin",
+    "ScoreboardMixin",
+    "SetTimeMixin",
+    "SoundMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "replay-pov",
+  "version": "${version}",
+  "name": "ReplayPOV",
+  "description": "Client-side companion mod for multi-POV ReplayMod recordings: per-spectated-player HUD routing, scoreboard safety, clock stabilization, spatial sound isolation, and chat deduplication.",
+  "authors": [
+    "Dragonrster"
+  ],
+  "contact": {
+    "homepage": "https://github.com/Dragonrster/replay-pov",
+    "sources": "https://github.com/Dragonrster/replay-pov"
+  },
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.replaypov.ReplayPovClient"
+    ]
+  },
+  "mixins": [
+    "replay-pov.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.18.0",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
