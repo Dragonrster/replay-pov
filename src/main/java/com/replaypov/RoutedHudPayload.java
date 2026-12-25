@@ -18,6 +18,7 @@ public record RoutedHudPayload(
 
     public static final int FLAG_STATEFUL = 0x01;
     public static final int FLAG_BOSS_EVENT = 0x02;
+    public static final int FLAG_SCREEN = 0x04;
 
     public static final Type<RoutedHudPayload> TYPE =
             new Type<>(Identifier.fromNamespaceAndPath("replaypov", "routed"));
@@ -61,5 +62,9 @@ public record RoutedHudPayload(
 
     public boolean isBossEvent() {
         return (flags & FLAG_BOSS_EVENT) != 0;
+    }
+
+    public boolean isScreen() {
+        return (flags & FLAG_SCREEN) != 0;
     }
 }

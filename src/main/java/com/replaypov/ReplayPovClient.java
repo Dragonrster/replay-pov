@@ -1,19 +1,23 @@
 package com.replaypov;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.context.PacketContext;
 import net.fabricmc.fabric.api.networking.v1.context.PacketContextProvider;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.core.Holder;
 import net.minecraft.network.ProtocolInfo;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundBossEventPacket;
@@ -39,6 +43,7 @@ public class ReplayPovClient implements ClientModInitializer {
 
     private static final class PlayerHudState {
         final Map<String, byte[]> statefulPackets = new LinkedHashMap<>();
+        final Map<String, byte[]> screenPackets = new LinkedHashMap<>();
         final Map<UUID, Map<Integer, byte[]>> bossBars = new LinkedHashMap<>();
     }
 
@@ -46,6 +51,8 @@ public class ReplayPovClient implements ClientModInitializer {
     private static final Map<String, Long> LOCKED_CLOCK_OFFSETS = new HashMap<>();
 
     private ReplayPovConfig config;
+    private KeyMapping toggleScreensKey;
+
     private final Map<UUID, PlayerHudState> playerStates = new HashMap<>();
     private final Map<Integer, UUID> eidToUuid = new HashMap<>();
     private final Set<UUID> currentlyShownBossBars = new HashSet<>();
@@ -53,6 +60,7 @@ public class ReplayPovClient implements ClientModInitializer {
     private long lastChatGcMs = 0L;
 
     private UUID currentSpectatedUuid = null;
+    private boolean routedScreenOpen = false;
     private ClientPacketListener cachedListener = null;
     private ProtocolInfo<ClientGamePacketListener> cachedProtocol = null;
     private boolean isDispatching = false;
@@ -62,11 +70,18 @@ public class ReplayPovClient implements ClientModInitializer {
         INSTANCE = this;
         config = ReplayPovConfig.load();
 
+        toggleScreensKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.replaypov.toggle_screens",
+                InputConstants.Type.KEYBOARD,
+                InputConstants.KEY_K,
+                KeyMapping.Category.SPECTATOR
+        ));
+
         registerRoutedChannel(RoutedHudPayload.TYPE);
         registerRoutedChannel(RoutedHudPayload.LEGACY_TYPE);
 
-        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> resetState());
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> resetState());
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> resetState(client));
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> resetState(client));
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
 
         LOGGER.info("[ReplayPOV] Initialized multi-POV replay client router");
@@ -141,7 +156,24 @@ public class ReplayPovClient implements ClientModInitializer {
         }
     }
 
-    private void resetState() {
+    private void closeRoutedScreenIfOpen(Minecraft client) {
+        if (!routedScreenOpen || client == null) {
+            return;
+        }
+        routedScreenOpen = false;
+        try {
+            if (client.player != null) {
+                client.player.clientSideCloseContainer();
+            }
+            if (client.gui.screen() != null) {
+                client.gui.setScreen(null);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void resetState(Minecraft client) {
+        closeRoutedScreenIfOpen(client);
         playerStates.clear();
         eidToUuid.clear();
         currentlyShownBossBars.clear();
@@ -161,7 +193,9 @@ public class ReplayPovClient implements ClientModInitializer {
 
         PlayerHudState state = playerStates.computeIfAbsent(srcUuid, k -> new PlayerHudState());
 
-        if (payload.isStateful()) {
+        if (payload.isScreen()) {
+            updateScreenCache(state, payload);
+        } else if (payload.isStateful()) {
             String key = payload.stateKey();
             if ("v:inv".equals(key)) {
                 state.statefulPackets.keySet().removeIf(k -> k.startsWith("v:slot:") || k.startsWith("v:pinv:"));
@@ -174,12 +208,16 @@ public class ReplayPovClient implements ClientModInitializer {
         UUID activeUuid = resolveActiveSpectatedUuid(client);
         if (!Objects.equals(activeUuid, currentSpectatedUuid)) {
             switchSpectatedPlayer(client, activeUuid);
-            if (Objects.equals(srcUuid, currentSpectatedUuid) && (payload.isStateful() || payload.isBossEvent())) {
+            if (Objects.equals(srcUuid, currentSpectatedUuid) && (payload.isStateful() || payload.isBossEvent() || payload.isScreen())) {
                 return;
             }
         }
 
         if (Objects.equals(srcUuid, currentSpectatedUuid)) {
+            if (payload.isScreen()) {
+                handleLiveScreenPacket(client, payload);
+                return;
+            }
             if (payload.isBossEvent() && !trackAndShouldDispatchBossBar(payload.innerPacketBytes())) {
                 return;
             }
@@ -187,7 +225,121 @@ public class ReplayPovClient implements ClientModInitializer {
         }
     }
 
+    private static void updateScreenCache(PlayerHudState state, RoutedHudPayload payload) {
+        if (!payload.isStateful()) {
+            return;
+        }
+        String key = payload.stateKey();
+        if ("scr:close".equals(key)) {
+            state.screenPackets.keySet().removeIf(k -> !k.startsWith("scr:dlg_"));
+        } else if ("scr:dlg_close".equals(key)) {
+            state.screenPackets.keySet().removeIf(k -> k.startsWith("scr:dlg_"));
+        } else if ("scr:open".equals(key)) {
+            state.screenPackets.keySet().removeIf(k -> !k.startsWith("scr:dlg_"));
+            state.screenPackets.put(key, payload.innerPacketBytes());
+        } else if ("scr:content".equals(key)) {
+            state.screenPackets.keySet().removeIf(k -> k.startsWith("scr:slot:"));
+            state.screenPackets.put(key, payload.innerPacketBytes());
+        } else if ("scr:dlg_open".equals(key)) {
+            state.screenPackets.keySet().removeIf(k -> k.startsWith("scr:dlg_"));
+            state.screenPackets.put(key, payload.innerPacketBytes());
+        } else {
+            state.screenPackets.put(key, payload.innerPacketBytes());
+        }
+    }
+
+    private void handleLiveScreenPacket(Minecraft client, RoutedHudPayload payload) {
+        if (!config.showSpectatedScreens) {
+            return;
+        }
+        String key = payload.stateKey();
+        if ("scr:close".equals(key) || "scr:dlg_close".equals(key)) {
+            if (routedScreenOpen) {
+                dispatchRawPacket(client, payload.innerPacketBytes());
+                if (client.gui.screen() == null) {
+                    routedScreenOpen = false;
+                }
+            }
+            return;
+        }
+        // Never hijack the user's own Pause/Settings/ReplayMod menu screen
+        if (client.gui.screen() != null && !routedScreenOpen) {
+            return;
+        }
+        // Only apply container updates if we actually have a routed screen open or this packet opens one
+        boolean isOpener = "scr:open".equals(key) || "scr:dlg_open".equals(key) || !payload.isStateful();
+        if (!isOpener && !routedScreenOpen) {
+            return;
+        }
+        dispatchRawPacket(client, payload.innerPacketBytes());
+        if (client.gui.screen() != null) {
+            routedScreenOpen = true;
+        }
+    }
+
+    private void replayCachedScreen(Minecraft client, PlayerHudState state) {
+        if (!config.showSpectatedScreens || state.screenPackets.isEmpty()) {
+            return;
+        }
+        if (client.gui.screen() != null && !routedScreenOpen) {
+            return;
+        }
+        byte[] openPkt = state.screenPackets.get("scr:open");
+        if (openPkt != null) {
+            dispatchRawPacket(client, openPkt);
+            byte[] contentPkt = state.screenPackets.get("scr:content");
+            if (contentPkt != null) {
+                dispatchRawPacket(client, contentPkt);
+            }
+            for (Map.Entry<String, byte[]> e : state.screenPackets.entrySet()) {
+                if (e.getKey().startsWith("scr:slot:")) {
+                    dispatchRawPacket(client, e.getValue());
+                }
+            }
+            byte[] merchantPkt = state.screenPackets.get("scr:merchant");
+            if (merchantPkt != null) {
+                dispatchRawPacket(client, merchantPkt);
+            }
+            if (client.gui.screen() != null) {
+                routedScreenOpen = true;
+            }
+            return;
+        }
+        byte[] dlgOpen = state.screenPackets.get("scr:dlg_open");
+        if (dlgOpen != null) {
+            dispatchRawPacket(client, dlgOpen);
+            byte[] dlgHud = state.screenPackets.get("scr:dlg_hud");
+            if (dlgHud != null) {
+                dispatchRawPacket(client, dlgHud);
+            }
+            if (client.gui.screen() != null) {
+                routedScreenOpen = true;
+            }
+        }
+    }
+
     private void onClientTick(Minecraft client) {
+        if (routedScreenOpen && client.gui.screen() == null) {
+            routedScreenOpen = false;
+        }
+        while (toggleScreensKey != null && toggleScreensKey.consumeClick()) {
+            config.showSpectatedScreens = !config.showSpectatedScreens;
+            config.save();
+            if (!config.showSpectatedScreens) {
+                closeRoutedScreenIfOpen(client);
+            } else if (currentSpectatedUuid != null) {
+                PlayerHudState state = playerStates.get(currentSpectatedUuid);
+                if (state != null) {
+                    replayCachedScreen(client, state);
+                }
+            }
+            if (isInReplayMod(client)) {
+                client.gui.chatListener().handleOverlay(Component.literal(
+                        "[ReplayPOV] Spectated Screens: " + (config.showSpectatedScreens ? "ON" : "OFF")
+                ));
+            }
+        }
+
         if (client.level == null || client.getConnection() == null) {
             return;
         }
@@ -215,6 +367,7 @@ public class ReplayPovClient implements ClientModInitializer {
 
     private void switchSpectatedPlayer(Minecraft client, UUID newUuid) {
         ClientPacketListener listener = client.getConnection();
+        closeRoutedScreenIfOpen(client);
         clearExternalHuds();
 
         try {
@@ -265,6 +418,7 @@ public class ReplayPovClient implements ClientModInitializer {
             }
             currentlyShownBossBars.add(be.getKey());
         }
+        replayCachedScreen(client, state);
     }
 
     private void dispatchRawPacket(Minecraft client, byte[] rawBytes) {

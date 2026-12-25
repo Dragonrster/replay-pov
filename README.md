@@ -4,19 +4,16 @@ Fabric client-side companion mod for multi-POV [ReplayMod](https://www.replaymod
 
 ## Features
 
-- **Per-Player HUD Routing**: Listens on `replaypov:routed` (and `mcprhud:routed`), caches stateful HUD/inventory/boss-bar packets per player UUID, and switches them dynamically based on the currently spectated player (`Minecraft#getCameraEntity`).
-- **Sound Isolation**: Restricts player-bound sounds/BGM to the spectated player and filters distant high-volume positional sounds.
+- **Per-Player HUD & Screen Routing**: Routes HUD, hotbar, health, boss bars, and open container/shop/dialogue screens (`replaypov:routed` / `mcprhud:routed`) based on the spectated player. Press **K** (rebindable) to toggle spectated popup screens on/off.
+- **Sound Isolation**: Restricts player-bound sounds/BGM to the spectated player and filters distant loud sounds.
 - **Sky Clock Stabilization**: Prevents conflicting per-zone `SetTime` packets from spinning the sun/moon.
-- **Chat Deduplication**: Displays multi-POV `PlayerChat` packets cleanly without `globalIndex` disconnects or duplicates.
-- **Scoreboard Safety**: Prevents `removePlayerFromTeam` protocol disconnects when merging multi-POV replays.
-- **ReplayMod-Only**: Automatically inactive during normal singleplayer/multiplayer gameplay.
+- **Chat Deduplication**: Displays multi-POV `PlayerChat` packets without `globalIndex` disconnects or duplicates.
+- **Scoreboard Safety**: Prevents `removePlayerFromTeam` disconnects in merged replays.
+- **ReplayMod-Only**: Automatically inactive during normal gameplay.
 
 ## Requirements
 
-- Minecraft `26.3`
-- Fabric Loader `>= 0.18.0`
-- Fabric API
-- ReplayMod `26.3`
+Minecraft `26.3` · Fabric Loader `>= 0.18.0` · Fabric API · ReplayMod `26.3`
 
 ## Build
 
@@ -24,14 +21,11 @@ Fabric client-side companion mod for multi-POV [ReplayMod](https://www.replaymod
 ./gradlew build
 ```
 
-The built JAR is output to `build/libs/`.
-
 ## Optional Config (`config/replay-pov.json`)
-
-To clear third-party client HUD singletons when switching spectated players or returning to free-cam, add entries to `externalHudClearHooks`:
 
 ```json
 {
+  "showSpectatedScreens": true,
   "externalHudClearHooks": [
     {
       "className": "com.example.mod.CustomHud",
